@@ -1526,11 +1526,15 @@ function lockPiece(){
   G.squish[pr+','+pc]=1; G.squish[nr+','+nc]=1;
   G.piece=null; G.chain=0;
   if(topped){ endBattle(false); return; }
-  if(!findGroups(G.field).length){          // 消えない設置 → ぷよがブーイング
+  const settled=G.field.map(row=>row.slice());
+  settleField(settled);
+  if(!findGroups(settled).length){          // 消えない設置 → ぷよがブーイング
     addFx(G.fx,pr,pc,(G.missStreak>=2)?'💢':pick(FX_BOO));
     addFx(G.fx,nr,nc,pick(FX_BOO));
   }
-  G.phase='find'; G.timer=80;
+  G.fallMap=dropUnsupportedPuyosOneCell(G.field);
+  if(G.fallMap){ G.phase='fallf'; G.fallT2=0; }
+  else { G.phase='find'; G.timer=80; }
   computePreviewClear();
   updateDanger();
 }
@@ -1550,6 +1554,29 @@ function findGroups(f){
     if(grp.length>=4) groups.push({color:v, cells:grp});
   }
   return groups;
+}
+function dropUnsupportedPuyosOneCell(f){
+  const falling=[];
+  for(let r=ROWS-2;r>=0;r--)for(let c=0;c<COLS;c++){
+    if(f[r][c]!==0 && f[r+1][c]===0) falling.push([r,c,f[r][c]]);
+  }
+  if(!falling.length) return null;
+  const fallMap={};
+  for(const [r,c] of falling) f[r][c]=0;
+  for(const [r,c,v] of falling){
+    f[r+1][c]=v;
+    fallMap[(r+1)+','+c]=r;
+  }
+  return fallMap;
+}
+function settleField(f, cells){
+  let fallMap;
+  while((fallMap=dropUnsupportedPuyosOneCell(f))){
+    if(cells) for(const cell of cells){
+      const [r,c]=cell;
+      if(fallMap[(r+1)+','+c]===r) cell[0]++;
+    }
+  }
 }
 function beginPop(groups){
   G.chain++; G.maxChain=Math.max(G.maxChain,G.chain);
@@ -1598,20 +1625,14 @@ function applyPopAndFall(){
   for(const [r,c] of G.popping) G.field[r][c]=0;
   for(const [r,c] of G.convert){ if(G.field[r][c]===5) G.field[r][c]=randColor(); }
   G.popping=[]; G.convert=[];
-  // gravity
-  G.fallMap=null;
-  let moved=false;
-  for(let c=0;c<COLS;c++){
-    let write=ROWS-1;
-    for(let r=ROWS-1;r>=0;r--){
-      if(G.field[r][c]!==0){
-        if(write!==r){ G.field[write][c]=G.field[r][c]; G.field[r][c]=0; (G.fallMap=G.fallMap||{})[write+','+c]=r; moved=true; }
-        write--;
-      }
-    }
-  }
-  if(moved){ G.phase='fallf'; G.fallT2=0; }
+  G.fallMap=dropUnsupportedPuyosOneCell(G.field);
+  if(G.fallMap){ G.phase='fallf'; G.fallT2=0; }
   else { G.phase='find'; G.timer=60; }
+}
+function finishPlayerFall(){
+  G.fallMap=dropUnsupportedPuyosOneCell(G.field);
+  if(G.fallMap) G.fallT2=0;
+  else { G.phase='find'; G.timer=40; updateDanger(); }
 }
 function endResolveStep(){
   const groups=findGroups(G.field);
@@ -1676,6 +1697,7 @@ function computePreview(){
   // cells[0] is the pivot cell (kept first), cells[1] the neighbor
   sim[cells[0][0]][cells[0][1]] = p.cols[0];
   sim[cells[1][0]][cells[1][1]] = p.cols[1];
+  settleField(sim,cells);
   const steps=simChains(sim);
   G.preview = steps.length? {cells:cells.map(x=>x.slice()), steps} : null;
 }
@@ -1693,7 +1715,7 @@ function simChains(f){
         const nr=r+dr,nc=c+dc; if(inField(nr,nc)&&f[nr][nc]===5) adj.add(nr+','+nc);
       }
     for(const s of adj){ const [r,c]=s.split(',').map(Number); f[r][c]=randColor(); }
-    for(let c=0;c<COLS;c++){ let w=ROWS-1; for(let r=ROWS-1;r>=0;r--) if(f[r][c]!==0){ if(w!==r){f[w][c]=f[r][c];f[r][c]=0;} w--; } }
+    settleField(f);
   }
   return steps;
 }
@@ -1727,6 +1749,7 @@ function enumDrops(f, p, needCopy){
       const copy=f.map(row=>row.slice());
       copy[cells[0][0]][cells[0][1]]=p.cols[0];
       copy[cells[1][0]][cells[1][1]]=p.cols[1];
+      settleField(copy);
       let chain=0, cnt=0;
       if(findGroups(copy).length){
         const steps=simChains(copy);   // mutates copy to resolved board
@@ -1757,6 +1780,7 @@ function enumLight(f, p){
       const copy=f.map(row=>row.slice());
       copy[cells[0][0]][cells[0][1]]=p.cols[0];
       copy[cells[1][0]][cells[1][1]]=p.cols[1];
+      settleField(copy);
       let chain=0, cnt=0;
       if(findGroups(copy).length){
         const steps=simChains(copy);
@@ -1868,7 +1892,7 @@ function tickOpp(dt){
   }
   else if(O.phase==='find'){ O.timer-=dt; if(O.timer<=0){ const g=findGroups(O.f); if(g.length) beginOppPop(g); else endOppResolve(); } }
   else if(O.phase==='pop'){ O.popT+=dt; if(O.popT>=230) oppPopFall(); }
-  else if(O.phase==='fallf'){ O.fallT2+=dt; if(O.fallT2>=170){ O.fallMap=null; O.phase='find'; O.timer=40; } }
+  else if(O.phase==='fallf'){ O.fallT2+=dt; if(O.fallT2>=170) finishOppFall(); }
 }
 function lockOpp(){
   const off=[[0,1],[1,0],[0,-1],[-1,0]];
@@ -1878,7 +1902,9 @@ function lockOpp(){
   O.f[nr][nc]=O.piece.cols[1];
   if(pr<1||nr<1){ oppTopOut(); return; }
   O.piece=null; O.chain=0;
-  O.phase='find'; O.timer=80;
+  O.fallMap=dropUnsupportedPuyosOneCell(O.f);
+  if(O.fallMap){ O.phase='fallf'; O.fallT2=0; }
+  else { O.phase='find'; O.timer=80; }
 }
 function beginOppPop(groups){
   O.chain++; O.maxChain=Math.max(O.maxChain,O.chain);
@@ -1908,16 +1934,14 @@ function oppPopFall(){
   for(const [r,c] of O.popping) O.f[r][c]=0;
   for(const [r,c] of O.convert){ if(O.f[r][c]===5) O.f[r][c]=randColor(); }
   O.popping=[]; O.convert=[];
-  O.fallMap=null; let moved=false;
-  for(let c=0;c<COLS;c++){
-    let w=ROWS-1;
-    for(let r=ROWS-1;r>=0;r--) if(O.f[r][c]!==0){
-      if(w!==r){ O.f[w][c]=O.f[r][c]; O.f[r][c]=0; (O.fallMap=O.fallMap||{})[w+','+c]=r; moved=true; }
-      w--;
-    }
-  }
-  if(moved){ O.phase='fallf'; O.fallT2=0; }
+  O.fallMap=dropUnsupportedPuyosOneCell(O.f);
+  if(O.fallMap){ O.phase='fallf'; O.fallT2=0; }
   else { O.phase='find'; O.timer=60; }
+}
+function finishOppFall(){
+  O.fallMap=dropUnsupportedPuyosOneCell(O.f);
+  if(O.fallMap) O.fallT2=0;
+  else { O.phase='find'; O.timer=40; }
 }
 function endOppResolve(){
   const g=findGroups(O.f);
@@ -1987,7 +2011,7 @@ function stepGame(dt){
   }
   else if(G.phase==='find'){ G.timer-=dt; if(G.timer<=0){ const groups=findGroups(G.field); if(groups.length) beginPop(groups); else endResolveStep(); } }
   else if(G.phase==='pop'){ G.popT+=dt; if(G.popT>=230){ applyPopAndFall(); } }
-  else if(G.phase==='fallf'){ G.fallT2+=dt; if(G.fallT2>=170){ G.fallMap=null; G.phase='find'; G.timer=40; } }
+  else if(G.phase==='fallf'){ G.fallT2+=dt; if(G.fallT2>=170) finishPlayerFall(); }
   else if(G.phase==='spawn'){ G.timer-=dt; if(G.timer<=0) spawnPiece(); }
   if(G.over) return;
   tickOpp(dt);
@@ -2691,6 +2715,36 @@ if(new URLSearchParams(location.search).get('smoke')==='1'){
     G.field=newField();
     [[12,0],[12,1],[11,1],[11,2]].forEach(([r,c])=>G.field[r][c]=3);
     A('find4', findGroups(G.field).length===1 && findGroups(G.field)[0].cells.length===4);
+    const gravityField=newField();
+    gravityField[9][0]=2; gravityField[10][0]=1;
+    const firstFall=dropUnsupportedPuyosOneCell(gravityField);
+    A('gravityOneCellOnly', !!firstFall && gravityField[9][0]===2 && gravityField[10][0]===0 && gravityField[11][0]===1);
+    const secondFall=dropUnsupportedPuyosOneCell(gravityField);
+    A('gravityRepeatsUntilSupported', !!secondFall && gravityField[9][0]===0 && gravityField[10][0]===2 && gravityField[12][0]===1);
+    // A horizontal pair splits on an uneven stack and only matches after settling.
+    const splitField=newField();
+    splitField[12][0]=1; splitField[11][0]=3;
+    for(let c=2;c<=4;c++) splitField[12][c]=2;
+    G.field=splitField.map(row=>row.slice());
+    G.piece={r:0,c:0,rot:0,cols:[4,2]}; G.phase='play'; G.over=false;
+    computePreview();
+    A('splitPreview', !!G.preview && G.preview.cells[0][0]===10 && G.preview.cells[1][0]===12 && G.preview.steps.length===1);
+    const splitPlan=enumDrops(splitField,{cols:[4,2]}).find(o=>o.c===0 && o.rot===0);
+    A('splitAiPlan', !!splitPlan && splitPlan.chain===1 && splitPlan.copy[10][0]===4);
+    A('splitAiLookahead', enumLight(splitField,{cols:[4,2]}).some(o=>o.chain===1));
+    hardDrop();
+    A('splitPlayerStartsFall', G.phase==='fallf' && G.field[10][0]===4 && G.field[11][1]===2);
+    O.phase='spawn'; O.timer=100000;
+    stepGame(170);
+    A('splitPlayerFinishesFall', G.phase==='fallf' && G.field[12][1]===2);
+    stepGame(170);
+    A('splitPlayerFindsAfterFall', G.phase==='find' && findGroups(G.field).length===1);
+    O.f=splitField.map(row=>row.slice());
+    O.piece={r:10,c:0,rot:0,cols:[4,2]}; O.phase='drop'; O.topped=false;
+    lockOpp();
+    A('splitOppStartsFall', O.phase==='fallf' && O.f[10][0]===4 && O.f[11][1]===2);
+    tickOpp(170); tickOpp(170);
+    A('splitOppFindsAfterFall', O.phase==='find' && O.f[12][1]===2 && findGroups(O.f).length===1);
     // U2: 2-chain resolution + attack
     G.field=newField();
     // X(3): col3 stack + (10,4). Y(2): (12,4)(11,4) + floating (9,3)(9,4) that fall and connect only after X pops.
@@ -2704,7 +2758,7 @@ if(new URLSearchParams(location.search).get('smoke')==='1'){
     while(guard++<300 && G.phase!=='spawn' && G.phase!=='play'){
       if(G.phase==='find'){ const g=findGroups(G.field); if(g.length) beginPop(g); else endResolveStep(); }
       else if(G.phase==='pop'){ applyPopAndFall(); }
-      else if(G.phase==='fallf'){ G.fallMap=null; G.phase='find'; }
+      else if(G.phase==='fallf'){ finishPlayerFall(); }
       else break;
     }
     A('chain2', G.maxChain>=2);
